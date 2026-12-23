@@ -1,5 +1,6 @@
-import { PrivyClient } from "@privy-io/node";
+import { APIError as PrivyError, PrivyClient, type User, type Wallet } from "@privy-io/node";
 import { ApiError } from "../lib/errors.js";
+import type { TypedData } from "../lib/validation.js";
 import { ensureWalletPolicy } from "./policy.js";
 import { config } from "../lib/config.js";
 
@@ -75,58 +76,71 @@ export async function verifyOtp(
 	return { userId: data.user.id, userToken: data.privy_access_token };
 }
 
-export async function findExistingWallet(
-	email: string
-): Promise<{ id: string; address: string } | null> {
-	const privy = getPrivyClient();
+/** The status Privy answered with, or undefined when no answer came back. */
+function privyStatus(error: unknown): number | undefined {
+	return error instanceof PrivyError ? error.status : undefined;
+}
+
+/**
+ * For any lookup that did not give an answer. The user may well have a wallet
+ * with funds in it, so the request has to end here: carrying on as if there
+ * were none is how that wallet gets replaced by an empty one.
+ */
+function walletLookupFailed(details: Record<string, unknown>, error: unknown): ApiError {
+	const msg = error instanceof Error ? error.message : String(error);
+	console.error("[WALLET_LOOKUP_FAILED]", { ...details, error: msg });
+	return new ApiError(
+		503,
+		"Your wallet could not be read just now. Nothing was changed. Try again in a minute, with a new code if you are signing in.",
+		"WALLET_LOOKUP_FAILED"
+	);
+}
+
+/** The Privy user with this email address, or null when there is none. */
+export async function findUserByEmail(email: string): Promise<User | null> {
 	try {
-		const user = await privy.users().getByEmailAddress({ address: email });
-		const serverWalletId = user.custom_metadata?.server_wallet_id as string | undefined;
-
-		if (serverWalletId) {
-			try {
-				const wallet = await privy.wallets().get(serverWalletId);
-				return { id: wallet.id, address: wallet.address };
-			} catch {
-				console.warn("[WALLET_NOT_FOUND]", { serverWalletId, email });
-			}
-		}
-
-		return null;
+		return await getPrivyClient().users().getByEmailAddress({ address: email });
 	} catch (error) {
-		const msg = error instanceof Error ? error.message : String(error);
-		if (msg.includes("not found") || msg.includes("404")) {
-			return null;
-		}
-		console.error("[FIND_WALLET_ERROR]", { email, error: msg });
-		throw new ApiError(500, "Failed to look up wallet", "WALLET_LOOKUP_FAILED");
+		if (privyStatus(error) === 404) return null;
+		throw walletLookupFailed({ email }, error);
 	}
 }
 
 /**
- * Resolves a wallet straight from its id. /wallet/create uses this to confirm
- * the wallet named by the caller's JWT still exists before deciding whether a
- * new one is warranted — that claim is also what /sign/* enforces, so it is the
- * authoritative identifier for the session.
- *
- * Deliberately not looking the user up by id: the SDK only exposes that via
- * `users._get()`, a private method that can change between minor releases.
+ * The wallet stored for this user, or null when none ever was. A stored wallet
+ * that cannot be read is an error, never null: the caller creates one on null.
  */
-export async function getWalletById(
-	walletId: string
+export async function findExistingWallet(
+	email: string
 ): Promise<{ id: string; address: string } | null> {
-	const privy = getPrivyClient();
+	const user = await findUserByEmail(email);
+	const walletId = user?.custom_metadata?.server_wallet_id as string | undefined;
+	return walletId ? getWalletById(walletId) : null;
+}
+
+/**
+ * Privy also answers 404 for an archived wallet, which keeps its keys and its
+ * funds and can be restored, so "not found" is no reason to make another one.
+ * https://docs.privy.io/wallets/wallets/archive-a-wallet
+ */
+async function readWallet(walletId: string): Promise<Wallet> {
 	try {
-		const wallet = await privy.wallets().get(walletId);
-		return { id: wallet.id, address: wallet.address };
+		return await getPrivyClient().wallets().get(walletId);
 	} catch (error) {
-		const msg = error instanceof Error ? error.message : String(error);
-		if (msg.includes("not found") || msg.includes("404")) {
-			return null;
-		}
-		console.error("[GET_WALLET_ERROR]", { walletId, error: msg });
-		throw new ApiError(500, "Failed to look up wallet", "WALLET_LOOKUP_FAILED");
+		if (privyStatus(error) !== 404) throw walletLookupFailed({ walletId }, error);
+
+		console.error("[WALLET_MISSING]", { walletId });
+		throw new ApiError(
+			409,
+			"The wallet on this account could not be found. It was not replaced, because it may still hold funds. Ask the operator of this fibx-server to restore it; signing in again will not help.",
+			"WALLET_MISSING"
+		);
 	}
+}
+
+export async function getWalletById(walletId: string): Promise<{ id: string; address: string }> {
+	const { id, address } = await readWallet(walletId);
+	return { id, address };
 }
 
 export async function createAgentWallet(): Promise<{ id: string; address: string }> {
@@ -151,18 +165,51 @@ export async function createAgentWallet(): Promise<{ id: string; address: string
 	}
 }
 
-export async function saveWalletIdToUser(userId: string, walletId: string): Promise<void> {
-	const privy = getPrivyClient();
+/**
+ * Stores a new wallet for the user. `replaces` names the wallet it takes over
+ * from, and is the only stored id this overwrites: any other one was stored by
+ * another login in the meantime, and is left alone.
+ *
+ * setCustomMetadata overwrites the whole object, so it is read again right
+ * before the write and everything in it is kept, the replaced id included.
+ *
+ * The user is looked up by email because the SDK only exposes a lookup by id as
+ * `users()._get()`, a private method that can change between minor releases.
+ */
+export async function saveWalletIdToUser(
+	email: string,
+	walletId: string,
+	replaces?: string
+): Promise<void> {
+	const user = await findUserByEmail(email);
+	const metadata = user?.custom_metadata ?? {};
+
+	if (!user || (metadata.server_wallet_id || undefined) !== replaces) {
+		throw walletLookupFailed(
+			{ email, walletId, replaces, stored: metadata.server_wallet_id },
+			user ? "another wallet was stored during this login" : "no user has this email"
+		);
+	}
+
 	try {
-		await privy.users().setCustomMetadata(userId, {
-			custom_metadata: {
-				server_wallet_id: walletId,
-			},
-		});
+		await getPrivyClient()
+			.users()
+			.setCustomMetadata(user.id, {
+				custom_metadata: {
+					...metadata,
+					server_wallet_id: walletId,
+					// Comma-separated: metadata values are strings, numbers or booleans.
+					...(replaces && {
+						previous_wallet_ids: [metadata.previous_wallet_ids, replaces]
+							.filter(Boolean)
+							.join(","),
+					}),
+				},
+			});
 	} catch (error) {
 		const msg = error instanceof Error ? error.message : String(error);
 		console.error("[METADATA_SAVE_FAILED]", {
-			userId,
+			userId: user.id,
 			walletId,
 			error: msg,
 		});
@@ -173,6 +220,11 @@ export async function saveWalletIdToUser(userId: string, walletId: string): Prom
 /**
  * Tests if a wallet can be accessed without user authorization.
  * Returns false if the wallet requires owner authorization (user-owned wallet).
+ *
+ * The caller replaces such a wallet, so a refusal alone is not enough: a bad app
+ * secret or an IP allowlist answers 401 or 403 as well. Only a wallet that has
+ * an owner can be waiting for the owner's signature.
+ * https://docs.privy.io/api-reference/authorization-signatures
  */
 export async function testWalletAccess(walletId: string): Promise<boolean> {
 	const privy = getPrivyClient();
@@ -181,14 +233,33 @@ export async function testWalletAccess(walletId: string): Promise<boolean> {
 		await privy.wallets().ethereum().signMessage(walletId, rpcInput);
 		return true;
 	} catch (error) {
-		const msg = error instanceof Error ? error.message : String(error);
-		if (msg.includes("authorization") || msg.includes("401")) {
+		const status = privyStatus(error);
+		if ((status === 401 || status === 403) && (await readWallet(walletId)).owner_id) {
 			return false;
 		}
 		// Other errors (network, etc.) — assume accessible to avoid unnecessary re-provisioning
+		const msg = error instanceof Error ? error.message : String(error);
 		console.warn("[WALLET_ACCESS_CHECK_ERROR]", { walletId, error: msg });
 		return true;
 	}
+}
+
+/**
+ * A refusal by the wallet's policy is the user's to act on, not a server error.
+ * Privy reports it as a 400 with `code: "policy_violation"` in the body; the SDK
+ * has no type for that and leaves the body on `error.error`.
+ * https://docs.privy.io/basics/troubleshooting/error-handling/api-errors#policy-violation
+ */
+function throwIfPolicyDenied(error: unknown, walletId: string): void {
+	const body = error instanceof PrivyError ? error.error : undefined;
+	if ((body as { code?: unknown } | undefined)?.code !== "policy_violation") return;
+
+	console.warn("[POLICY_DENIED]", { walletId });
+	throw new ApiError(
+		403,
+		"The signing policy on this wallet refused this, so nothing was signed. It limits how much native coin (such as ETH) one transaction can send, and on which chains. Send a smaller amount, or ask the operator of this fibx-server to change the policy.",
+		"POLICY_DENIED"
+	);
 }
 
 export async function signTransaction(
@@ -205,6 +276,7 @@ export async function signTransaction(
 		const response = await privy.wallets().ethereum().signTransaction(walletId, rpcInput);
 		return { signedTransaction: response.signed_transaction };
 	} catch (error) {
+		throwIfPolicyDenied(error, walletId);
 		const msg = error instanceof Error ? error.message : String(error);
 		console.error("[SIGN_TX_FAILED]", { walletId, error: msg });
 		throw new ApiError(500, `Transaction signing failed: ${msg}`, "SIGN_TX_FAILED");
@@ -222,6 +294,7 @@ export async function signMessage(
 		const response = await privy.wallets().ethereum().signMessage(walletId, rpcInput);
 		return { signature: response.signature };
 	} catch (error) {
+		throwIfPolicyDenied(error, walletId);
 		const msg = error instanceof Error ? error.message : String(error);
 		console.error("[SIGN_MSG_FAILED]", { walletId, error: msg });
 		throw new ApiError(500, `Message signing failed: ${msg}`, "SIGN_MSG_FAILED");
@@ -230,20 +303,26 @@ export async function signMessage(
 
 export async function signTypedData(
 	walletId: string,
-	typedData: Record<string, unknown>
+	{ domain = {}, types, primaryType, message }: TypedData
 ): Promise<{ signature: string }> {
 	const privy = getPrivyClient();
 	try {
 		const rpcInput = {
 			params: {
-				// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Privy SDK TypedData type is stricter than our generic Record<string, unknown> input
-				typed_data: typedData as any,
+				typed_data: {
+					domain,
+					// Our schema leaves the entries opaque; Privy refuses malformed ones.
+					types: types as Record<string, { name: string; type: string }[]>,
+					primary_type: primaryType,
+					message,
+				},
 			},
 		};
 
 		const response = await privy.wallets().ethereum().signTypedData(walletId, rpcInput);
 		return { signature: response.signature };
 	} catch (error) {
+		throwIfPolicyDenied(error, walletId);
 		const msg = error instanceof Error ? error.message : String(error);
 		console.error("[SIGN_TYPED_DATA_FAILED]", { walletId, error: msg });
 		throw new ApiError(500, `Typed data signing failed: ${msg}`, "SIGN_TYPED_DATA_FAILED");

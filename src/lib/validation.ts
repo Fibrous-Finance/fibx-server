@@ -1,12 +1,17 @@
 import { z } from "zod";
 import { config } from "./config.js";
 
+// Passed on to Privy as typed. Whether it matches users by letter case is not
+// documented, and guessing wrong would sign somebody in as a new user, with an
+// empty wallet in place of their own.
+const emailSchema = z.string().email("Invalid email address").max(254);
+
 export const loginSchema = z.object({
-	email: z.string().email("Invalid email address").max(254),
+	email: emailSchema,
 });
 
 export const verifySchema = z.object({
-	email: z.string().email("Invalid email address").max(254),
+	email: emailSchema,
 	code: z
 		.string()
 		.min(4, "OTP code is required")
@@ -15,7 +20,7 @@ export const verifySchema = z.object({
 });
 
 export const findWalletSchema = z.object({
-	email: z.string().email("Invalid email address").max(254),
+	email: emailSchema,
 });
 
 export const createWalletSchema = z.object({
@@ -106,3 +111,5 @@ export const signTypedDataSchema = z.object({
 		})
 		.strict(),
 });
+
+export type TypedData = z.infer<typeof signTypedDataSchema>["typedData"];

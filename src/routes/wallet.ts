@@ -1,14 +1,9 @@
 import { Hono } from "hono";
-import { zValidator } from "@hono/zod-validator";
 import { findWalletSchema, createWalletSchema } from "../lib/validation.js";
-import {
-	findExistingWallet,
-	getWalletById,
-	createAgentWallet,
-	saveWalletIdToUser,
-} from "../services/privy.js";
-import { authMiddleware, generateToken, type JwtPayload } from "../middleware/auth.js";
+import { findUserByEmail, getWalletById } from "../services/privy.js";
+import { authMiddleware, type JwtPayload } from "../middleware/auth.js";
 import { rateLimit } from "../middleware/rate-limit.js";
+import { validateJson } from "../middleware/validate.js";
 
 type Variables = { jwtPayload: JwtPayload };
 
@@ -16,51 +11,29 @@ const wallet = new Hono<{ Variables: Variables }>();
 
 wallet.use("/*", authMiddleware);
 
-// Wallet provisioning touches Privy's API and mutates user metadata — cap it
-// the same way /auth/* is capped rather than leaving it unbounded.
+// Every call reaches Privy's API — cap it rather than leaving it unbounded.
 const walletRateLimit = rateLimit({ maxRequests: 5, windowMs: 60_000 });
 
-wallet.post("/find", zValidator("json", findWalletSchema), async (c) => {
+wallet.post("/find", validateJson(findWalletSchema), async (c) => {
 	const { email } = c.req.valid("json");
+	const { walletId } = c.get("jwtPayload");
 
-	const existing = await findExistingWallet(email);
-
-	if (!existing) {
+	// Compared before the wallet is read: an error about somebody else's wallet
+	// would tell the caller about them too.
+	const user = await findUserByEmail(email);
+	if (user?.custom_metadata?.server_wallet_id !== walletId) {
 		return c.json({ wallet: null });
 	}
 
-	const jwtPayload = c.get("jwtPayload");
-	if (existing.id !== jwtPayload.walletId) {
-		return c.json({ wallet: null });
-	}
-
-	return c.json({ wallet: existing });
+	return c.json({ wallet: await getWalletById(walletId) });
 });
 
-wallet.post("/create", walletRateLimit, zValidator("json", createWalletSchema), async (c) => {
-	const jwtPayload = c.get("jwtPayload");
-	const userId = jwtPayload.userId;
-
-	// Idempotent by design: saveWalletIdToUser overwrites server_wallet_id, so
-	// minting a second wallet would orphan the first one — it would keep any
-	// funds while nothing maps back to it. Return what the user already has.
-	const existing = await getWalletById(jwtPayload.walletId);
-	if (existing) {
-		return c.json({ wallet: existing, created: false });
-	}
-
-	const newWallet = await createAgentWallet();
-	await saveWalletIdToUser(userId, newWallet.id);
-
-	// The caller's JWT still names the previous wallet, and /sign/* enforces
-	// that claim — hand back a token that matches the wallet we just created.
-	const token = await generateToken({
-		userId,
-		walletId: newWallet.id,
-		walletAddress: newWallet.address,
-	});
-
-	return c.json({ wallet: newWallet, created: true, token });
+wallet.post("/create", walletRateLimit, validateJson(createWalletSchema), async (c) => {
+	// Login provisions the wallet, so a token always names one. When Privy cannot
+	// find it this fails, as a login does: a second wallet would orphan the first
+	// one, and any funds in it, while nothing maps back to it.
+	const existing = await getWalletById(c.get("jwtPayload").walletId);
+	return c.json({ wallet: existing, created: false });
 });
 
 export default wallet;
