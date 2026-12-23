@@ -161,6 +161,20 @@ pnpm build
 node dist/src/index.js
 ```
 
+### AWS App Runner
+
+| Setting       | Value                                                            |
+| ------------- | ---------------------------------------------------------------- |
+| Runtime       | Node.js 22                                                       |
+| Build command | `npx -y pnpm@10.34.9 install --frozen-lockfile && npm run build` |
+| Start command | `npm start`                                                      |
+| Port          | `3001`                                                           |
+
+`npm install` does not work as the build command: it ignores the lockfile, and
+npm 10 crashes on these packages. App Runner rolls a failed deployment back and
+keeps the old version running, so check after each one that `GET /` answers with
+the new version.
+
 ### Serverless (Vercel, Cloudflare Workers)
 
 The Hono app is exported as the default module:
