@@ -14,8 +14,8 @@ import { ApiError } from "../lib/errors.js";
  * Privy evaluates the attached rules at signing time. The generated
  * eth_signTransaction rules constrain the transaction's chain_id and top-level
  * native value. They do not inspect ERC-20 amounts or arbitrary calldata.
- * personal_sign and eth_signTypedData_v4 are allowed without policy-side
- * content conditions, so those paths depend on fibx-server's authentication
+ * eth_signTypedData_v4 is held to the same chains, and personal_sign has no
+ * condition, so what these two sign depends on fibx-server's authentication
  * and validation.
  *
  * The explicit exportPrivateKey DENY is a rule in the currently generated
@@ -94,8 +94,26 @@ export function buildPolicyRules(caps: ChainCap[]): PolicyRules {
 		],
 	}));
 
+	// Privy refuses a policy whose typed-data rule has no condition, and knows
+	// only `eq` for this field. Typed data that names no chain matches none of
+	// these, so it is refused.
+	const typedDataRules = caps.map((cap) => ({
+		name: `allow-typed-data-chain-${cap.chainId}`,
+		method: "eth_signTypedData_v4" as const,
+		action: "ALLOW" as const,
+		conditions: [
+			{
+				field_source: "ethereum_typed_data_domain" as const,
+				field: "chainId" as const,
+				operator: "eq" as const,
+				value: String(cap.chainId),
+			},
+		],
+	}));
+
 	return [
 		...txRules,
+		...typedDataRules,
 		// Needed by the login-time signMessage access probe and harmless on its
 		// own — personal_sign cannot move funds. The SDK's method enum lags the
 		// API here, hence the cast.
@@ -105,15 +123,6 @@ export function buildPolicyRules(caps: ChainCap[]): PolicyRules {
 			action: "ALLOW",
 			conditions: [],
 		} as unknown as PolicyRules[number],
-		// Typed-data domains are already pinned to served chains by this
-		// server's zod schema; a Privy-side chainId condition would reject the
-		// legitimate payloads that omit domain.chainId entirely.
-		{
-			name: "allow-typed-data",
-			method: "eth_signTypedData_v4" as const,
-			action: "ALLOW" as const,
-			conditions: [],
-		},
 		// Explicit in the generated policy for readers; this is a current rule,
 		// not an immutable guarantee.
 		{
@@ -128,7 +137,7 @@ export function buildPolicyRules(caps: ChainCap[]): PolicyRules {
 let cachedPolicyId: string | null = null;
 
 /**
- * Resolves the policy to attach to new agent wallets.
+ * Resolves the policy to attach to wallets that have none.
  *
  * If WALLET_POLICY_ID is set it is fetched once to verify that the id exists,
  * then used as-is. Its rules are not compared with buildPolicyRules, so the

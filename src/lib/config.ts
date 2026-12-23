@@ -27,9 +27,10 @@ const envSchema = z.object({
 	ALLOWED_CHAIN_IDS: z.string().default("8453,999,143"),
 
 	/**
-	 * Privy policy attached to newly created agent wallets. Leave unset to have
-	 * the server create one on first wallet creation (its id is logged — pin it
-	 * here afterwards so restarts reuse it instead of creating duplicates).
+	 * Privy policy attached to wallets that have none: new ones, and older ones
+	 * when their owner signs in. Leave unset to have the server create one the
+	 * first time it is needed (its id is logged — pin it here afterwards so
+	 * restarts reuse it instead of creating duplicates).
 	 * A configured id is fetched to confirm it exists; its rules are not
 	 * compared with the rules this server would generate.
 	 */
@@ -38,8 +39,8 @@ const envSchema = z.object({
 	/**
 	 * Per-transaction native value caps enforced by the Privy policy, as
 	 * "chainId:amountInNativeUnits" pairs. Defaults are deliberately
-	 * conservative; adjust to your risk appetite. Applies only to wallets
-	 * created after the policy exists.
+	 * conservative; adjust to your risk appetite. A wallet that already has a
+	 * policy keeps it.
 	 *
 	 * Editing this does not rewrite a policy Privy already holds: an existing
 	 * WALLET_POLICY_ID keeps the rules it was created with, which may allow

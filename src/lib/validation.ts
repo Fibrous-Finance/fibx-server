@@ -89,17 +89,16 @@ export const signTypedDataSchema = z.object({
 				.object({
 					name: z.string().optional(),
 					version: z.string().optional(),
+					// Always a number from here on: Privy's policy does not match a
+					// hex chain here, though it does in a transaction.
 					chainId: z
 						.union([z.number().int().positive(), hexQuantity])
-						.optional()
+						.transform(Number)
 						.refine(
-							(value) =>
-								value === undefined ||
-								allowedChainIds.has(
-									typeof value === "number" ? value : Number(BigInt(value))
-								),
+							(value) => allowedChainIds.has(value),
 							"Typed-data domain targets a chain this deployment does not serve"
-						),
+						)
+						.optional(),
 					verifyingContract: hexAddress.optional(),
 					salt: z.string().optional(),
 				})

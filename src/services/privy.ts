@@ -120,12 +120,10 @@ export async function findUserByEmail(email: string): Promise<User | null> {
  * The wallet stored for this user, or null when none ever was. A stored wallet
  * that cannot be read is an error, never null: the caller creates one on null.
  */
-export async function findExistingWallet(
-	email: string
-): Promise<{ id: string; address: string } | null> {
+export async function findExistingWallet(email: string): Promise<Wallet | null> {
 	const user = await findUserByEmail(email);
 	const walletId = user?.custom_metadata?.server_wallet_id as string | undefined;
-	return walletId ? getWalletById(walletId) : null;
+	return walletId ? readWallet(walletId) : null;
 }
 
 /**
@@ -153,7 +151,7 @@ export async function getWalletById(walletId: string): Promise<{ id: string; add
 	return { id, address };
 }
 
-export async function createAgentWallet(): Promise<{ id: string; address: string }> {
+export async function createAgentWallet(): Promise<Wallet> {
 	const privy = getPrivyClient();
 
 	// Resolve the policy before creation so the wallet is attached to one from
@@ -162,16 +160,34 @@ export async function createAgentWallet(): Promise<{ id: string; address: string
 	const policyId = await ensureWalletPolicy();
 
 	try {
-		const wallet = await privy.wallets().create({
+		return await privy.wallets().create({
 			chain_type: "ethereum",
 			policy_ids: [policyId],
 		});
-
-		return { id: wallet.id, address: wallet.address };
 	} catch (error) {
 		const msg = error instanceof Error ? error.message : String(error);
 		console.error("[WALLET_CREATE_FAILED]", { error: msg });
 		throw new ApiError(500, "Failed to create wallet", "WALLET_CREATE_FAILED");
+	}
+}
+
+/**
+ * Older wallets were made without a policy. One that cannot get it now is signed
+ * in all the same: refusing would keep somebody from their funds over a limit
+ * they never had, and the next login tries again.
+ */
+export async function attachMissingPolicy({ id, policy_ids }: Wallet): Promise<void> {
+	if (policy_ids.length > 0) return;
+
+	try {
+		const policyId = await ensureWalletPolicy();
+		await getPrivyClient()
+			.wallets()
+			.update(id, { policy_ids: [policyId] });
+		console.warn("[POLICY_ATTACHED]", { walletId: id, policyId });
+	} catch (error) {
+		const msg = error instanceof Error ? error.message : String(error);
+		console.error("[POLICY_ATTACH_FAILED]", { walletId: id, error: msg });
 	}
 }
 

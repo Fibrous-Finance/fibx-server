@@ -50,14 +50,19 @@ describe.each([
 	});
 });
 
-it("sends typed data under the names Privy expects", async () => {
-	expect(await post("/sign/typed-data", { walletId, typedData }, { token })).toEqual({
-		status: 200,
-		body: { signature: "0xsig" },
-	});
+// Privy's policy matches the chain of typed data only when it is a number.
+it.each([8453, "0x2105"])(
+	"sends typed data for chain %s in the form Privy expects",
+	async (chainId) => {
+		const { primaryType, domain, ...rest } = typedData;
+		const sent = { ...typedData, domain: { ...domain, chainId } };
 
-	const { primaryType, ...rest } = typedData;
-	expect(privy.requests[0].body.params).toEqual({
-		typed_data: { ...rest, primary_type: primaryType },
-	});
-});
+		expect(await post("/sign/typed-data", { walletId, typedData: sent }, { token })).toEqual({
+			status: 200,
+			body: { signature: "0xsig" },
+		});
+		expect(privy.requests[0].body.params).toEqual({
+			typed_data: { ...rest, domain, primary_type: primaryType },
+		});
+	}
+);

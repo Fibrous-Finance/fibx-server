@@ -57,6 +57,20 @@ describe("buildPolicyRules", () => {
 		expect(allowedMethods).toContain("eth_signTypedData_v4");
 	});
 
+	it("allows typed data on the capped chains only", () => {
+		const typedData = rules.filter((r) => r.method === "eth_signTypedData_v4");
+		expect(typedData.map((r) => r.conditions)).toEqual(
+			["8453", "143"].map((value) => [
+				{
+					field_source: "ethereum_typed_data_domain",
+					field: "chainId",
+					operator: "eq",
+					value,
+				},
+			])
+		);
+	});
+
 	it("explicitly denies private key export", () => {
 		const denyRules = rules.filter((r) => r.action === "DENY");
 		expect(denyRules.map((r) => r.method)).toEqual(["exportPrivateKey"]);
