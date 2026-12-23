@@ -1,4 +1,4 @@
-import type { Context, Next } from "hono";
+import type { Context, Env, Input } from "hono";
 import { createMiddleware } from "hono/factory";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { ApiError } from "../lib/errors.js";
@@ -9,10 +9,10 @@ interface RateLimitEntry {
 	resetAt: number;
 }
 
-interface RateLimitOptions {
+interface RateLimitOptions<I extends Input> {
 	maxRequests: number;
 	windowMs: number;
-	keyFn?: (c: Context) => string;
+	keyFn?: (c: Context<Env, string, I>) => string;
 	cleanupIntervalMs?: number; // default: 60_000
 	maxStoreSize?: number; // default: 10_000
 }
@@ -26,7 +26,7 @@ interface RateLimitOptions {
 //
 // This lets the cleanup loop break at the first non-expired entry,
 // turning an O(n) full scan into O(k) where k = expired entries.
-export function rateLimit(options: RateLimitOptions) {
+export function rateLimit<I extends Input = Input>(options: RateLimitOptions<I>) {
 	const {
 		maxRequests,
 		windowMs,
@@ -82,7 +82,7 @@ export function rateLimit(options: RateLimitOptions) {
 		c.header("X-RateLimit-Reset", String(Math.ceil(resetAt / 1000)));
 	}
 
-	return createMiddleware(async (c: Context, next: Next) => {
+	return createMiddleware<Env, string, I>(async (c, next) => {
 		const now = Date.now();
 		cleanup(now);
 
@@ -136,7 +136,7 @@ export function rateLimit(options: RateLimitOptions) {
  * With TRUST_PROXY_HOPS=0 the service is assumed to be directly exposed and
  * no forwarding header is believed at all.
  */
-function getClientIp(c: Context): string {
+export function getClientIp(c: Context): string {
 	const hops = config.TRUST_PROXY_HOPS;
 
 	if (hops > 0) {

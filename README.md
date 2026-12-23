@@ -16,7 +16,13 @@ via `PRIVY_APP_ID + PRIVY_APP_SECRET`.
   [signing policy](#wallet-policy-privy-signing-layer); the server-generated
   policy evaluates chain and native `value` limits for transaction signing
 - User-to-wallet mapping is tracked via Privy `custom_metadata.server_wallet_id`
-- On login, if an existing wallet requires owner authorization (legacy user-owned wallet), it is automatically re-provisioned as app-managed
+- A stored wallet is never replaced because it could not be read: when Privy
+  does not answer, or does not find the wallet, the login fails and nothing is
+  created or overwritten (see [Errors](#errors))
+- On login, if an existing wallet requires owner authorization (legacy
+  user-owned wallet), it is automatically re-provisioned as app-managed. Its id
+  is kept in `custom_metadata.previous_wallet_ids` (comma-separated), and the
+  rest of the metadata stays as it was
 
 Because the app credentials authorize signing and policy administration, they
 and the server that holds them form the administrative trust boundary. The
@@ -25,22 +31,55 @@ containment guarantee after full server or app-admin credential compromise.
 
 ## API
 
-| Method | Endpoint            | Auth       | Rate Limit | Description                              |
-| ------ | ------------------- | ---------- | ---------- | ---------------------------------------- |
-| `POST` | `/auth/login`       | —          | 5 req/min  | Send OTP to email                        |
-| `POST` | `/auth/verify`      | —          | 5 req/min  | Verify OTP, provision wallet, return JWT |
-| `POST` | `/wallet/find`      | Bearer JWT | —          | Find existing wallet by email            |
-| `POST` | `/wallet/create`    | Bearer JWT | 5 req/min  | Get or provision the caller's wallet     |
-| `POST` | `/sign/transaction` | Bearer JWT | —          | Return a signed Ethereum transaction     |
-| `POST` | `/sign/message`     | Bearer JWT | —          | Return a message signature               |
-| `POST` | `/sign/typed-data`  | Bearer JWT | —          | Return an EIP-712 signature              |
-| `GET`  | `/health`           | —          | —          | Health check                             |
+| Method | Endpoint            | Auth       | Rate Limit                            | Description                              |
+| ------ | ------------------- | ---------- | ------------------------------------- | ---------------------------------------- |
+| `POST` | `/auth/login`       | —          | [5 req/min per email](#rate-limiting) | Send OTP to email                        |
+| `POST` | `/auth/verify`      | —          | [5 req/min per email](#rate-limiting) | Verify OTP, provision wallet, return JWT |
+| `POST` | `/wallet/find`      | Bearer JWT | —                                     | Find existing wallet by email            |
+| `POST` | `/wallet/create`    | Bearer JWT | 5 req/min                             | Return the caller's wallet               |
+| `POST` | `/sign/transaction` | Bearer JWT | —                                     | Return a signed Ethereum transaction     |
+| `POST` | `/sign/message`     | Bearer JWT | —                                     | Return a message signature               |
+| `POST` | `/sign/typed-data`  | Bearer JWT | —                                     | Return an EIP-712 signature              |
+| `GET`  | `/health`           | —          | —                                     | Health check                             |
 
-> `/wallet/create` is idempotent: it returns the wallet named by the caller's
-> JWT when that wallet still exists. It only provisions a new one when the
-> mapped wallet is gone, and in that case the response also carries a refreshed
-> `token`, because `server_wallet_id` has been repointed and the caller's old
-> JWT would no longer pass the `/sign/*` ownership check.
+> `/wallet/create` returns the wallet named by the caller's JWT. Login has
+> already provisioned it, so this never makes a second one: a wallet Privy
+> cannot find is a `WALLET_MISSING` error here as well.
+
+### Errors
+
+Every error has the same body:
+
+```json
+{
+	"error": {
+		"code": "WALLET_LOOKUP_FAILED",
+		"message": "Your wallet could not be read just now. …"
+	}
+}
+```
+
+| Status | Code                   | Meaning                                                                                |
+| ------ | ---------------------- | -------------------------------------------------------------------------------------- |
+| `400`  | `VALIDATION_ERROR`     | The body is not JSON, or a field is wrong; the message names each one                  |
+| `401`  | `UNAUTHORIZED`         | The JWT is missing, invalid or expired                                                 |
+| `403`  | `WALLET_MISMATCH`      | The JWT names another wallet                                                           |
+| `403`  | `POLICY_DENIED`        | The [wallet policy](#wallet-policy-privy-signing-layer) refused; nothing was signed    |
+| `409`  | `WALLET_MISSING`       | Privy does not find the user's wallet; it was not replaced, and retrying does not help |
+| `413`  | `VALIDATION_ERROR`     | The body is over 1 MB                                                                  |
+| `429`  | `RATE_LIMITED`         | Too many requests; `Retry-After` gives the seconds to wait                             |
+| `503`  | `WALLET_LOOKUP_FAILED` | The wallet could not be read; nothing was changed, and a later retry may work          |
+
+Except for a `503`, the message of a `5xx` is "Internal server error" in
+production; the cause is in the server's log. `OTP_INIT_FAILED` and
+`OTP_VERIFY_FAILED` carry the status Privy answered with.
+
+`WALLET_MISSING` needs the operator. Privy also answers "not found" for an
+[archived wallet](https://docs.privy.io/wallets/wallets/archive-a-wallet), which
+keeps its keys and its funds: ask Privy support to restore it. Only for a wallet
+that is really gone, move the id from `server_wallet_id` to
+`previous_wallet_ids` in the user's metadata; the next login then provisions a
+new one.
 
 ## Setup
 
@@ -52,18 +91,18 @@ pnpm dev
 
 ## Environment Variables
 
-| Variable                      | Required | Default                              | Description                                    |
-| ----------------------------- | -------- | ------------------------------------ | ---------------------------------------------- |
-| `PRIVY_APP_ID`                | Yes      | —                                    | Privy application ID                           |
-| `PRIVY_APP_SECRET`            | Yes      | —                                    | Privy application secret                       |
-| `JWT_SECRET`                  | Yes      | —                                    | Secret for signing session JWTs (min 32 chars) |
-| `PORT`                        | No       | `3001`                               | Server port                                    |
-| `NODE_ENV`                    | No       | `development`                        | `development`, `production`, or `test`         |
-| `PUBLIC_URL`                  | No       | —                                    | Public URL for Origin header in production     |
-| `ALLOWED_ORIGINS`             | No       | —                                    | Comma-separated allowed CORS origins           |
-| `TRUST_PROXY_HOPS`            | No       | `1`                                  | Reverse proxies in front (see below)           |
-| `ALLOWED_CHAIN_IDS`           | No       | `8453,999,143`                  | Chain IDs this deployment will sign for        |
-| `WALLET_POLICY_ID`            | No       | —                                    | Existing Privy policy ID (existence checked)   |
+| Variable                      | Required | Default                   | Description                                    |
+| ----------------------------- | -------- | ------------------------- | ---------------------------------------------- |
+| `PRIVY_APP_ID`                | Yes      | —                         | Privy application ID                           |
+| `PRIVY_APP_SECRET`            | Yes      | —                         | Privy application secret                       |
+| `JWT_SECRET`                  | Yes      | —                         | Secret for signing session JWTs (min 32 chars) |
+| `PORT`                        | No       | `3001`                    | Server port                                    |
+| `NODE_ENV`                    | No       | `development`             | `development`, `production`, or `test`         |
+| `PUBLIC_URL`                  | No       | —                         | Public URL for Origin header in production     |
+| `ALLOWED_ORIGINS`             | No       | —                         | Comma-separated allowed CORS origins           |
+| `TRUST_PROXY_HOPS`            | No       | `1`                       | Reverse proxies in front (see below)           |
+| `ALLOWED_CHAIN_IDS`           | No       | `8453,999,143`            | Chain IDs this deployment will sign for        |
+| `WALLET_POLICY_ID`            | No       | —                         | Existing Privy policy ID (existence checked)   |
 | `WALLET_POLICY_MAX_TX_NATIVE` | No       | `8453:0.5,999:25,143:500` | Native caps for server-generated policy rules  |
 
 **`TRUST_PROXY_HOPS`** controls how the rate limiter identifies a client.
@@ -102,6 +141,8 @@ exists, but it does **not** compare that policy's rules with the rules generated
 from `WALLET_POLICY_MAX_TX_NATIVE`; operators must audit the configured policy.
 Existing wallets retain the policy ID attached when they were created.
 
+A request the policy refuses is answered with `403` and `POLICY_DENIED`.
+
 The transaction cap applies only to the top-level native `value`. ERC-20
 amounts, contract methods, and other calldata are not interpreted by these
 policy rules, so those paths rely on this server's authentication, schema, and
@@ -135,8 +176,10 @@ Use your platform's Hono adapter accordingly.
 
 ### Rate Limiting
 
-- Auth and wallet-provisioning endpoints are rate-limited (5 req/min per client)
-- The client is identified by counting `TRUST_PROXY_HOPS` entries in from the right of `X-Forwarded-For`, so a client cannot forge a fresh bucket by sending its own header
+- `/auth/login` and `/auth/verify` each allow 5 requests a minute for one email address from one IP, and 30 a minute from one IP over all addresses. People behind the same IP, such as the users of the Telegram bot, do not use up each other's tries
+- The first of these limits bounds guessing at a code: 5 tries a minute from one IP, in whatever letter case the email is written
+- `/wallet/create` allows 5 requests a minute from one IP
+- The IP is found by counting `TRUST_PROXY_HOPS` entries in from the right of `X-Forwarded-For`, so a client cannot forge a fresh bucket by sending its own header
 - In-memory rate limiter with ordered-Map cleanup (O(k) where k = expired entries)
 - `maxStoreSize` cap (10,000 entries) with LRU eviction to prevent memory exhaustion
 - Standard `X-RateLimit-*` and `Retry-After` headers on all rate-limited responses

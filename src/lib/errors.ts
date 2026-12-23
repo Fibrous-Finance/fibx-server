@@ -1,3 +1,4 @@
+import { HTTPException } from "hono/http-exception";
 import { config } from "./config.js";
 
 export class ApiError extends Error {
@@ -18,7 +19,9 @@ export function errorResponse(error: unknown) {
 		// 4xx messages are user-actionable and safe to return verbatim.
 		// 5xx messages often wrap a Privy SDK error, so they can carry internal
 		// endpoint names and request details — log those, don't ship them.
+		// A 503 is the exception: its text is ours, and says to try again.
 		const isServerError = error.statusCode >= 500;
+		const isRedacted = isServerError && error.statusCode !== 503 && isProduction;
 
 		if (isServerError) {
 			console.error("[API_ERROR]", {
@@ -33,8 +36,20 @@ export function errorResponse(error: unknown) {
 			body: {
 				error: {
 					code: error.code ?? "UNKNOWN_ERROR",
-					message:
-						isServerError && isProduction ? "Internal server error" : error.message,
+					message: isRedacted ? "Internal server error" : error.message,
+				},
+			},
+		};
+	}
+
+	// A body Hono turned away before a schema saw it: not JSON, or too large.
+	if (error instanceof HTTPException) {
+		return {
+			status: error.status,
+			body: {
+				error: {
+					code: "VALIDATION_ERROR",
+					message: error.message || "Request body is too large",
 				},
 			},
 		};

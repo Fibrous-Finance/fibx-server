@@ -1,5 +1,4 @@
 import { Hono } from "hono";
-import { zValidator } from "@hono/zod-validator";
 import { loginSchema, verifySchema } from "../lib/validation.js";
 import {
 	sendOtp,
@@ -10,14 +9,28 @@ import {
 	testWalletAccess,
 } from "../services/privy.js";
 import { generateToken } from "../middleware/auth.js";
-import { rateLimit } from "../middleware/rate-limit.js";
+import { getClientIp, rateLimit } from "../middleware/rate-limit.js";
+import { validateJson } from "../middleware/validate.js";
 
 const auth = new Hono();
 
-// Rate limit: 5 req/min
-const authRateLimit = rateLimit({ maxRequests: 5, windowMs: 60_000 });
+// Each route gets its own pair, so asking for a code does not use up the tries
+// at entering it.
 
-auth.post("/login", authRateLimit, zValidator("json", loginSchema), async (c) => {
+// Many people can share one IP — the Telegram bot signs all its users in from
+// a single one — so this only stops a flood.
+const limitPerIp = () => rateLimit({ maxRequests: 30, windowMs: 60_000 });
+
+// One email address from one IP. On /verify this is what bounds guessing a code.
+// The IP is part of the key so nobody can use up the tries of someone elsewhere.
+const limitPerEmail = () =>
+	rateLimit<{ out: { json: { email: string } } }>({
+		maxRequests: 5,
+		windowMs: 60_000,
+		keyFn: (c) => `${c.req.valid("json").email.toLowerCase()} ${getClientIp(c)}`,
+	});
+
+auth.post("/login", limitPerIp(), validateJson(loginSchema), limitPerEmail(), async (c) => {
 	const { email } = c.req.valid("json");
 
 	await sendOtp(email);
@@ -28,7 +41,7 @@ auth.post("/login", authRateLimit, zValidator("json", loginSchema), async (c) =>
 	});
 });
 
-auth.post("/verify", authRateLimit, zValidator("json", verifySchema), async (c) => {
+auth.post("/verify", limitPerIp(), validateJson(verifySchema), limitPerEmail(), async (c) => {
 	const { email, code } = c.req.valid("json");
 
 	const { userId } = await verifyOtp(email, code);
@@ -41,18 +54,19 @@ auth.post("/verify", authRateLimit, zValidator("json", verifySchema), async (c) 
 		const accessible = await testWalletAccess(wallet.id);
 		if (!accessible) {
 			// Existing wallet is user-owned — create a new app-managed one
+			const oldWalletId = wallet.id;
 			console.warn("[WALLET_REPROVISION]", {
 				email,
-				oldWalletId: wallet.id,
+				oldWalletId,
 				reason: "Wallet requires owner authorization, re-provisioning as app-managed",
 			});
 			wallet = await createAgentWallet();
-			await saveWalletIdToUser(userId, wallet.id);
+			await saveWalletIdToUser(email, wallet.id, oldWalletId);
 			isExisting = false;
 		}
 	} else {
 		wallet = await createAgentWallet();
-		await saveWalletIdToUser(userId, wallet.id);
+		await saveWalletIdToUser(email, wallet.id);
 		isExisting = false;
 	}
 

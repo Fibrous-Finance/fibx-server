@@ -4,6 +4,8 @@ export default defineConfig({
 	test: {
 		include: ["src/**/*.test.ts"],
 		environment: "node",
+		// The server logs every request: show that only for a test that fails.
+		silent: "passed-only",
 		// config.ts validates the environment at import time and exits on
 		// failure, so tests supply the required secrets themselves rather than
 		// depending on a developer's shell.

@@ -1,5 +1,4 @@
 import { Hono } from "hono";
-import { zValidator } from "@hono/zod-validator";
 import {
 	signTransactionSchema,
 	signMessageSchema,
@@ -11,6 +10,7 @@ import {
 	signTypedData as privySignTyped,
 } from "../services/privy.js";
 import { authMiddleware, requireWalletOwnership, type JwtPayload } from "../middleware/auth.js";
+import { validateJson } from "../middleware/validate.js";
 
 type Variables = { jwtPayload: JwtPayload };
 
@@ -18,7 +18,7 @@ const sign = new Hono<{ Variables: Variables }>();
 
 sign.use("/*", authMiddleware);
 
-sign.post("/transaction", zValidator("json", signTransactionSchema), async (c) => {
+sign.post("/transaction", validateJson(signTransactionSchema), async (c) => {
 	const { walletId, transaction } = c.req.valid("json");
 
 	requireWalletOwnership(c, walletId);
@@ -27,7 +27,7 @@ sign.post("/transaction", zValidator("json", signTransactionSchema), async (c) =
 	return c.json(result);
 });
 
-sign.post("/message", zValidator("json", signMessageSchema), async (c) => {
+sign.post("/message", validateJson(signMessageSchema), async (c) => {
 	const { walletId, message } = c.req.valid("json");
 
 	requireWalletOwnership(c, walletId);
@@ -36,7 +36,7 @@ sign.post("/message", zValidator("json", signMessageSchema), async (c) => {
 	return c.json(result);
 });
 
-sign.post("/typed-data", zValidator("json", signTypedDataSchema), async (c) => {
+sign.post("/typed-data", validateJson(signTypedDataSchema), async (c) => {
 	const { walletId, typedData } = c.req.valid("json");
 
 	requireWalletOwnership(c, walletId);
