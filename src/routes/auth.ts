@@ -4,6 +4,7 @@ import {
 	sendOtp,
 	verifyOtp,
 	findExistingWallet,
+	attachMissingPolicy,
 	createAgentWallet,
 	saveWalletIdToUser,
 	testWalletAccess,
@@ -52,7 +53,9 @@ auth.post("/verify", limitPerIp(), validateJson(verifySchema), limitPerEmail(), 
 	if (wallet) {
 		// Verify the wallet is accessible (not user-owned requiring authorization)
 		const accessible = await testWalletAccess(wallet.id);
-		if (!accessible) {
+		if (accessible) {
+			await attachMissingPolicy(wallet);
+		} else {
 			// Existing wallet is user-owned — create a new app-managed one
 			const oldWalletId = wallet.id;
 			console.warn("[WALLET_REPROVISION]", {

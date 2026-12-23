@@ -32,14 +32,33 @@ export const privy = {
 	changes(): string[] {
 		return this.requests
 			.map(({ route }) => route)
-			.filter((route) => route === "POST /v1/wallets" || route.endsWith("/custom_metadata"));
+			.filter((route) => /^PATCH |^POST \/v1\/wallets$|\/custom_metadata$/.test(route));
 	},
 };
+
+/** Privy's own answer to the rules it does not take, as seen on 2026-12-23. */
+function refusedRules(rules: { method: string; conditions: { operator: string }[] }[]) {
+	const typedData = rules.filter(({ method }) => method === "eth_signTypedData_v4");
+	if (typedData.some(({ conditions }) => conditions.length === 0)) {
+		return "The 'eth_signTypedData_v4' method must have at least one condition";
+	}
+	if (typedData.some(({ conditions }) => conditions.some(({ operator }) => operator !== "eq"))) {
+		return "Operator is not supported for the 'chainId' field. Supported operators: eq";
+	}
+	return undefined;
+}
 
 function usualAnswer(route: string, body: Json): Response {
 	const [, walletId, rpc] = /^\w+ \/v1\/wallets\/([\w-]+)(\/rpc)?$/.exec(route) ?? [];
 	if (rpc) return reply(200, { data: { signature: "0xsig", signed_transaction: "0xsigned" } });
-	if (walletId) return reply(200, { id: walletId, address: `0x${walletId}`, owner_id: null });
+	if (walletId) {
+		return reply(200, {
+			id: walletId,
+			address: `0x${walletId}`,
+			owner_id: null,
+			policy_ids: ["policy"],
+		});
+	}
 
 	switch (route) {
 		case "POST /api/v1/passwordless/init":
@@ -51,10 +70,19 @@ function usualAnswer(route: string, body: Json): Response {
 		case `POST /v1/users/${USER_ID}/custom_metadata`:
 			privy.metadata = body.custom_metadata as Json;
 			return reply(200, { id: USER_ID, custom_metadata: privy.metadata });
-		case "POST /v1/policies":
-			return reply(200, { id: "policy" });
+		case "POST /v1/policies": {
+			const error = refusedRules(body.rules as Parameters<typeof refusedRules>[0]);
+			return error
+				? reply(400, { error, code: "invalid_policy_format" })
+				: reply(200, { id: "policy" });
+		}
 		case "POST /v1/wallets":
-			return reply(200, { id: "new", address: "0xnew", owner_id: null });
+			return reply(200, {
+				id: "new",
+				address: "0xnew",
+				owner_id: null,
+				policy_ids: body.policy_ids,
+			});
 		default:
 			return reply(501, { error: `The test has no answer for ${route}` });
 	}

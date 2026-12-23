@@ -65,6 +65,33 @@ describe("signing in with a stored wallet", () => {
 	});
 });
 
+describe("signing in with a wallet from before there was a policy", () => {
+	beforeEach(() => {
+		privy.metadata = { server_wallet_id: "old" };
+		privy.on("GET /v1/wallets/old", () =>
+			reply(200, { id: "old", address: "0xold", owner_id: null, policy_ids: [] })
+		);
+	});
+
+	it("puts the policy on that wallet", async () => {
+		expect(await signIn()).toMatchObject({
+			status: 200,
+			body: { walletId: "old", walletAddress: "0xold", isExisting: true },
+		});
+		expect(privy.changes()).toEqual(["PATCH /v1/wallets/old"]);
+		expect(privy.requests.at(-1)?.body).toEqual({ policy_ids: ["policy"] });
+	});
+
+	it("signs in all the same when Privy does not take the policy", async () => {
+		privy.on("PATCH /v1/wallets/old", () => reply(503, { error: "Unavailable" }));
+
+		expect(await signIn()).toMatchObject({
+			status: 200,
+			body: { walletId: "old", isExisting: true },
+		});
+	});
+});
+
 describe("signing in for the first time", () => {
 	it("stores a new wallet beside what the metadata already holds", async () => {
 		privy.metadata = { plan: "pro" };
@@ -74,6 +101,9 @@ describe("signing in for the first time", () => {
 			body: { walletId: "new", isExisting: false },
 		});
 		expect(privy.metadata).toEqual({ plan: "pro", server_wallet_id: "new" });
+		expect(
+			privy.requests.find(({ route }) => route === "POST /v1/wallets")?.body.policy_ids
+		).toEqual(["policy"]);
 	});
 
 	it("keeps a wallet that another sign-in stored in the meantime", async () => {
@@ -126,7 +156,7 @@ it("finds the user under the spelling that Privy answers with", async () => {
 
 describe("re-provisioning a wallet the server cannot sign with", () => {
 	const wallet = (owner_id: string | null) => () =>
-		reply(200, { id: "old", address: "0xold", owner_id });
+		reply(200, { id: "old", address: "0xold", owner_id, policy_ids: ["policy"] });
 
 	it("replaces one that needs its owner's signature, and keeps its id", async () => {
 		privy.metadata = { server_wallet_id: "old", previous_wallet_ids: "older", plan: "pro" };
