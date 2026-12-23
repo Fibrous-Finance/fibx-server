@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { post, privy, reply } from "../test/server.js";
+import { post, privy, reply, USER_ID } from "../test/server.js";
 
 const email = "user@example.com";
 const signIn = () => post("/auth/verify", { email, code: "123456" });
@@ -97,6 +97,31 @@ it("gives Privy the email address as it was typed", async () => {
 		asked.map(() => "User@Example.com")
 	);
 	expect(asked.length).toBeGreaterThan(1);
+});
+
+// Typed as "User@…" on one day and "user@…" on the next, it is one user to Privy,
+// who is found under one of the two only.
+it("finds the user under the spelling that Privy answers with", async () => {
+	privy.metadata = { server_wallet_id: "funded" };
+	privy.on("POST /api/v1/passwordless/authenticate", () =>
+		reply(200, {
+			user: {
+				id: USER_ID,
+				linked_accounts: [
+					{ type: "wallet", address: "0x1" },
+					{ type: "email", address: email },
+				],
+			},
+			privy_access_token: "token",
+		})
+	);
+
+	expect(await post("/auth/verify", { email: "User@Example.com", code: "123456" })).toMatchObject(
+		{ status: 200, body: { walletId: "funded", isExisting: true } }
+	);
+	expect(
+		privy.requests.filter(({ route }) => route.endsWith("/address")).map(({ body }) => body)
+	).toEqual([{ address: email }]);
 });
 
 describe("re-provisioning a wallet the server cannot sign with", () => {

@@ -38,10 +38,15 @@ export async function sendOtp(email: string): Promise<void> {
 	}
 }
 
+/**
+ * `email` is the address as Privy has it on the user, which can be spelled in other
+ * letter case than the one typed. Looked up under a spelling Privy does not have,
+ * somebody with a wallet is a new user.
+ */
 export async function verifyOtp(
 	email: string,
 	code: string
-): Promise<{ userId: string; userToken: string }> {
+): Promise<{ userId: string; userToken: string; email: string }> {
 	const { PRIVY_APP_ID, PRIVY_APP_SECRET } = config;
 	const credentials = Buffer.from(`${PRIVY_APP_ID}:${PRIVY_APP_SECRET}`).toString("base64");
 
@@ -65,7 +70,7 @@ export async function verifyOtp(
 	}
 
 	const data = (await res.json()) as {
-		user: { id: string };
+		user: { id: string; linked_accounts?: { type: string; address?: string }[] };
 		privy_access_token: string;
 	};
 
@@ -73,7 +78,12 @@ export async function verifyOtp(
 		throw new ApiError(500, "Invalid response from auth provider", "OTP_VERIFY_FAILED");
 	}
 
-	return { userId: data.user.id, userToken: data.privy_access_token };
+	const known = data.user.linked_accounts?.find(({ type }) => type === "email")?.address;
+	return {
+		userId: data.user.id,
+		userToken: data.privy_access_token,
+		email: known ?? email,
+	};
 }
 
 /** The status Privy answered with, or undefined when no answer came back. */

@@ -42,9 +42,9 @@ auth.post("/login", limitPerIp(), validateJson(loginSchema), limitPerEmail(), as
 });
 
 auth.post("/verify", limitPerIp(), validateJson(verifySchema), limitPerEmail(), async (c) => {
-	const { email, code } = c.req.valid("json");
+	const { email: typed, code } = c.req.valid("json");
 
-	const { userId } = await verifyOtp(email, code);
+	const { userId, email } = await verifyOtp(typed, code);
 
 	let wallet = await findExistingWallet(email);
 	let isExisting = true;
