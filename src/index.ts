@@ -6,11 +6,7 @@ import { secureHeaders } from "hono/secure-headers";
 import { requestId } from "hono/request-id";
 import { errorResponse } from "./lib/errors.js";
 import { config } from "./lib/config.js";
-import { createRequire } from "node:module";
-
-const require = createRequire(import.meta.url);
-const pkg = require("../package.json") as { version: string };
-
+import pkg from "../package.json" with { type: "json" };
 import authRoutes from "./routes/auth.js";
 import walletRoutes from "./routes/wallet.js";
 import signRoutes from "./routes/sign.js";
