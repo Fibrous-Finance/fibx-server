@@ -154,7 +154,7 @@ than protection from full compromise of that same administrative boundary.
 
 ### Standalone (Docker, VPS)
 
-The server starts automatically via `@hono/node-server` when `NODE_ENV` is `development` or `production`:
+Needs Node.js 20.10 or later. The server starts automatically via `@hono/node-server` when `NODE_ENV` is `development` or `production`:
 
 ```bash
 pnpm build
