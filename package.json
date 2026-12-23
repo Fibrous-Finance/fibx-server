@@ -11,6 +11,9 @@
 	},
 	"homepage": "https://github.com/Fibrous-Finance/fibx-server#readme",
 	"type": "module",
+	"engines": {
+		"node": ">=20.10.0"
+	},
 	"scripts": {
 		"dev": "node --env-file=.env --import tsx/esm --watch src/index.ts",
 		"build": "tsc",
@@ -24,23 +27,25 @@
 		"format:check": "prettier --check ."
 	},
 	"dependencies": {
-		"@hono/node-server": "^1.19.11",
+		"@hono/node-server": "^2.1.13",
 		"@hono/zod-validator": "^0.7.6",
 		"@privy-io/node": "^0.11.0",
-		"hono": "^4.12.8",
-		"zod": "^4.3.6"
+		"hono": "^4.13.27",
+		"zod": "^4.6.7"
 	},
 	"devDependencies": {
-		"@eslint/js": "^9.39.4",
-		"@types/node": "^25.5.0",
-		"eslint": "^9.39.4",
-		"eslint-config-prettier": "^10.1.8",
-		"globals": "^17.4.0",
-		"prettier": "^3.8.1",
-		"tsx": "^4.21.0",
+		"@eslint/js": "^9.39.5",
+		"@types/node": "^25.9.13",
+		"eslint": "^9.39.5",
+		"eslint-config-prettier": "^10.2.0",
+		"globals": "^17.15.0",
+		"jiti": "^2.7.0",
+		"prettier": "^3.10.3",
+		"tsx": "^4.23.16",
 		"typescript": "^5.9.3",
-		"typescript-eslint": "^8.57.1",
-		"vitest": "^4.1.10"
+		"typescript-eslint": "^8.76.0",
+		"viem": "^2.58.13",
+		"vitest": "^4.1.12"
 	},
 	"pnpm": {
 		"onlyBuiltDependencies": [
